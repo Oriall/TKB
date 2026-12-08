@@ -35,6 +35,7 @@
   <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></symbol>
 </svg>
 
 <header class="top">
@@ -75,6 +76,20 @@
       <ul class="chips" id="selList"></ul>
     </div>
 
+    <div class="block ai">
+      <details id="aiBox" open>
+        <summary class="lbl"><svg class="ic"><use href="#i-sparkle"/></svg> Trợ lý AI (Gemini)</summary>
+        <label class="fld">Mong muốn của bạn
+          <textarea id="aiWish" rows="4" placeholder="Ví dụ: Xếp SSH1111, MI1111, PH1110 cho K70 CT Chuẩn, học buổi sáng, tránh thứ 7, ít ngày đến trường nhất"></textarea>
+        </label>
+        <div class="aibtns">
+          <button class="btn primary sm" id="aiRun"><svg class="ic"><use href="#i-sparkle"/></svg><span>Xếp giúp tôi</span></button>
+          <button class="btn sm" id="aiCfg"><span>Cài đặt API</span></button>
+        </div>
+        <p class="aimsg" id="aiMsg" role="status"></p>
+      </details>
+    </div>
+
     <div class="block filters" id="filters" hidden>
       <div class="lbl"><svg class="ic"><use href="#i-filter"/></svg> Lọc lớp</div>
       <div class="fgrid">
@@ -89,6 +104,7 @@
     <div class="cardhead" id="cardHead" hidden></div>
     <div class="cards" id="cards" aria-live="polite"></div>
   </aside>
+  <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-label="Kéo để đổi độ rộng panel trái" tabindex="0" title="Kéo để đổi độ rộng (nhấp đúp để đặt lại)"></div>
 
   <main class="main">
     <div class="stats" id="stats"></div>
@@ -126,6 +142,16 @@
     <button class="btn danger" id="infoRemove"><svg class="ic"><use href="#i-trash"/></svg><span>Gỡ khỏi thời khóa biểu</span></button>
     <button class="btn" id="infoClose">Đóng</button>
   </div>
+</dialog>
+
+<dialog id="aiDlg" class="dlg">
+  <form method="dialog">
+    <h2>Cài đặt Gemini API</h2>
+    <p>Khóa API được lưu trong trình duyệt này và gửi thẳng đến Google. Nên dùng khóa đã giới hạn tên miền và hạn mức.</p>
+    <label class="fld">Khóa API<input id="aiKey" type="password" autocomplete="off"></label>
+    <label class="fld">Tên model<input id="aiModel" type="text" placeholder="gemini-3.5-flash-lite"></label>
+    <div class="dlgbtn"><button class="btn" value="cancel">Hủy</button><button class="btn primary" value="ok">Lưu</button></div>
+  </form>
 </dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>

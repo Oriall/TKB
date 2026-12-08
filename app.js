@@ -565,11 +565,217 @@ function setTheme(t) {
   try { localStorage.setItem(LS_THEME, t); } catch (e) { /* bỏ qua */ }
 }
 
+/* ================= Trợ lý AI (Gemini): AI hiểu mong muốn, thuật toán cục bộ xếp lịch ================= */
+// Địa chỉ proxy (Cloudflare Worker) giữ khóa Gemini ở phía máy chủ. Để trống thì mỗi người dùng tự nhập khóa trong "Cài đặt API".
+const PROXY_URL = 'https://tkb-ai.vokhanhtoannghithu.workers.dev';   // ví dụ: 'https://tkb-ai.tenban.workers.dev'
+const DEFAULT_AI = { key: '', model: 'gemini-3.5-flash-lite' };
+const AI = { ...DEFAULT_AI };
+const LS_AI = 'tkb20262.ai', LS_W = 'tkb20262.sideW';
+const QL_LIST = ['CT Chuẩn', 'Elitech', 'KSCS', 'SIE'], KIP_LIST = ['sáng', 'chiều', 'tối'], KH_LIST = ['K68', 'K69', 'K70', 'K71'];
+
+// Lược đồ JSON bắt Gemini trả về đúng cấu trúc "ưu tiên của người dùng"
+const PREF_SCHEMA = {
+  type: 'OBJECT', required: ['courses', 'summary'],
+  properties: {
+    courses: { type: 'ARRAY', items: { type: 'STRING' } },
+    kh: { type: 'STRING', nullable: true }, ql: { type: 'STRING', nullable: true },
+    allowedKips: { type: 'ARRAY', items: { type: 'STRING' } },
+    preferKip: { type: 'STRING', nullable: true },
+    avoidDays: { type: 'ARRAY', items: { type: 'INTEGER' } },
+    minimizeDays: { type: 'BOOLEAN' },
+    noteKeywords: { type: 'ARRAY', items: { type: 'STRING' } },
+    perCourse: { type: 'ARRAY', items: { type: 'OBJECT', required: ['code'], properties: {
+      code: { type: 'STRING' }, noteKeyword: { type: 'STRING' }, kip: { type: 'STRING' }, avoidDays: { type: 'ARRAY', items: { type: 'INTEGER' } } } } },
+    summary: { type: 'STRING' }
+  }
+};
+const AI_SYS = `Bạn là bộ phân tích yêu cầu xếp thời khóa biểu đại học. Đọc mong muốn của sinh viên (tiếng Việt) và trích xuất ưu tiên.
+- courses: các mã học phần viết HOA (ví dụ SSH1111, MI1111). Chỉ lấy mã có trong câu, không tự bịa.
+- kh: một trong K68, K69, K70, K71 nếu sinh viên nêu khóa. ql: một trong "CT Chuẩn", "Elitech", "KSCS", "SIE" nếu nêu chương trình.
+- allowedKips: kíp chỉ được học (sáng, chiều, tối) khi sinh viên yêu cầu cứng ("chỉ học sáng"). preferKip: kíp ưa thích (mềm).
+- avoidDays: các thứ (2 đến 7) tuyệt đối không học, ví dụ "không học thứ 7" thì [7].
+- minimizeDays: true nếu muốn ít ngày đến trường nhất.
+- noteKeywords: từ khóa nhóm/ngành cần có trong ghi chú lớp (ví dụ "ME", "Elitech", "Tài năng"), áp cho mọi học phần.
+- perCourse: yêu cầu riêng cho từng học phần (noteKeyword, kip, avoidDays).
+- summary: một câu tiếng Việt tóm tắt bạn hiểu gì. Không dùng emoji. Trường nào không được nhắc thì để null hoặc mảng rỗng.`;
+
+/** Nếu người dùng tự nhập khóa riêng trong "Cài đặt API" thì dùng khóa đó, nếu không thì dùng khóa mặc định */
+function loadAI() {
+  try {
+    const o = JSON.parse(localStorage.getItem(LS_AI) || '{}');
+    if (o.key) { AI.key = o.key; AI.model = o.model || DEFAULT_AI.model; }
+  } catch (e) { /* bỏ qua */ }
+}
+
+/** Gọi Gemini REST API trực tiếp từ trình duyệt, ép trả JSON theo PREF_SCHEMA */
+async function askGemini(wish) {
+  const body = {
+    systemInstruction: { parts: [{ text: AI_SYS }] },
+    contents: [{ role: 'user', parts: [{ text: wish }] }],
+    generationConfig: { responseMimeType: 'application/json', responseSchema: PREF_SCHEMA, temperature: 0.1 }
+  };
+  if (PROXY_URL) {                                                   // gọi qua proxy: khóa không nằm trong trang
+    const r = await fetch(PROXY_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wish }) });
+    if (!r.ok) throw new Error(`Máy chủ AI trả lỗi ${r.status}.`);
+    const jp = await r.json();
+    return JSON.parse((jp.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join(''));
+  }
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(AI.model)}:generateContent`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': AI.key }, body: JSON.stringify(body)
+  });
+  if (!res.ok) throw new Error(`Gemini trả lỗi ${res.status}. ${(await res.text()).slice(0, 180)}`);
+  const j = await res.json();
+  const txt = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  return JSON.parse(txt);
+}
+/** Không tin đầu ra của AI: chỉ giữ giá trị nằm trong danh sách cho phép */
+function sanitizePrefs(p) {
+  const days = a => (Array.isArray(a) ? a : []).map(Number).filter(d => DAYS.includes(d));
+  const kips = a => (Array.isArray(a) ? a : []).map(k => String(k).toLowerCase()).filter(k => KIP_LIST.includes(k));
+  const ql = QL_LIST.find(q => norm(q) === norm(p.ql || ''));
+  return {
+    courses: (Array.isArray(p.courses) ? p.courses : []).map(c => String(c).trim().toUpperCase()),
+    kh: KH_LIST.includes(String(p.kh || '').toUpperCase()) ? String(p.kh).toUpperCase() : null, ql: ql || null,
+    allowedKips: kips(p.allowedKips), preferKip: kips([p.preferKip])[0] || null, avoidDays: days(p.avoidDays),
+    minimizeDays: !!p.minimizeDays,
+    noteKeywords: (Array.isArray(p.noteKeywords) ? p.noteKeywords : []).map(k => String(k).slice(0, 40)).filter(Boolean),
+    perCourse: (Array.isArray(p.perCourse) ? p.perCourse : []).map(x => ({
+      code: String(x.code || '').toUpperCase(), noteKeyword: String(x.noteKeyword || '').slice(0, 40),
+      kip: kips([x.kip])[0] || null, avoidDays: days(x.avoidDays) })),
+    summary: String(p.summary || '').slice(0, 300)
+  };
+}
+
+/** Dựng các phương án lớp cho một học phần: LT+BT riêng lẻ, hoặc cặp (LT, BT kèm). strict=false thì nới ràng buộc thứ/kíp thành điểm phạt. */
+function buildOptions(code, p, strict) {
+  const all = S.idx.byHp.get(code) || [], pc = p.perCourse.find(x => x.code === code) || {};
+  const kws = [...p.noteKeywords, pc.noteKeyword].filter(Boolean).map(norm);
+  const kips = pc.kip ? [pc.kip] : p.allowedKips, avoid = new Set([...p.avoidDays, ...(pc.avoidDays || [])]);
+  const idOk = s => (!p.kh || s.kh.includes(p.kh)) && (!p.ql || s.ql === p.ql) && kws.every(k => s._n.includes(k));
+  const children = {};
+  all.forEach(s => { if (s.type === 'BT' && s.link && s.link !== s.id && S.idx.secs.has(s.link)) (children[s.link] ||= []).push(s); });
+  const raw = [];
+  all.forEach(s => {
+    if (s.type === 'BT' && s.link && s.link !== s.id && S.idx.secs.has(s.link)) return;   // BT đi cùng LT của nó
+    if (s.type === 'LT' && children[s.id]) children[s.id].forEach(b => raw.push([s, b])); else raw.push([s]);
+  });
+  const seen = new Set(), out = [];
+  raw.forEach(secs => {
+    if (!idOk(secs[secs.length - 1])) return;                        // lọc khóa/chương trình/ghi chú theo lớp chính (BT)
+    const meets = secs.flatMap(s => s.meets);
+    for (let i = 0; i < meets.length; i++) for (let j = i + 1; j < meets.length; j++) if (meetConflict(meets[i], meets[j])) return;   // LT đụng BT của chính nó
+    let pen = 0;
+    meets.forEach(m => {
+      if (avoid.has(m.day)) { if (strict) pen = Infinity; else pen += 100; }
+      if (kips.length && !kips.includes(m.kip)) { if (strict) pen = Infinity; else pen += 100; }
+      if (p.preferKip && m.kip !== p.preferKip) pen += 3;
+      if (m.room === 'x') pen += 2;
+    });
+    secs.forEach(s => { if (s.tn && s.kh.includes('K71') && s.qsw.size && meets.some(m => inter(m.w, s.qsw).length)) pen += 20; });
+    if (pen === Infinity) return;
+    const sig = meets.map(m => `${m.day}${m.kip}${m.bd}-${m.kt}:${m.weeks}`).sort().join('|');   // bỏ lớp trùng khung giờ
+    if (seen.has(sig)) return; seen.add(sig);
+    out.push({ secs, meets, pen });
+  });
+  return out.sort((a, b) => a.pen - b.pen);
+}
+/** Quay lui + cắt nhánh: tìm bộ lớp không xung đột có điểm phạt nhỏ nhất (giới hạn số nút để không treo trình duyệt) */
+function solveSchedule(codes, optsBy, p) {
+  const order = [...codes].sort((a, b) => optsBy[a].length - optsBy[b].length);
+  const fixed = S.placed.filter(id => !codes.includes(sec(id).hp)).flatMap(id => sec(id).meets);   // lớp đã xếp của môn khác giữ nguyên
+  const cur = [...fixed], dayCnt = {}, chosen = [];
+  let best = null, bestScore = Infinity, nodes = 0;
+  const dfs = (i, pen) => {
+    if (nodes > 200000) return;
+    const bound = pen + (p.minimizeDays ? 10 * Object.keys(dayCnt).length : 0);
+    if (bound >= bestScore) return;
+    if (i === order.length) { best = chosen.slice(); bestScore = bound; return; }
+    for (const o of optsBy[order[i]]) {
+      nodes++;
+      if (o.meets.some(m => cur.some(x => meetConflict(m, x)))) continue;
+      o.meets.forEach(m => { cur.push(m); dayCnt[m.day] = (dayCnt[m.day] || 0) + 1; });
+      chosen.push(o); dfs(i + 1, pen + o.pen); chosen.pop();
+      o.meets.forEach(m => { cur.pop(); if (!--dayCnt[m.day]) delete dayCnt[m.day]; });
+    }
+  };
+  dfs(0, 0);
+  return best && order.map((c, i) => [c, best[i]]);
+}
+
+async function runAI() {
+  const msg = $('#aiMsg'), btn = $('#aiRun'), wish = $('#aiWish').value.trim();
+  const say = t => { msg.textContent = t; };
+  if (!S.raw) return say('Hãy nạp dữ liệu thời khóa biểu trước.');
+  if (!wish) return say('Hãy mô tả mong muốn, ví dụ: xếp SSH1111, MI1111 cho K70, học buổi sáng, tránh thứ 7.');
+  if (!AI.key && !PROXY_URL) { say('Cần nhập khóa Gemini API trước.'); return openAiCfg(); }
+  btn.disabled = true; say('Đang nhờ Gemini phân tích yêu cầu...');
+  try {
+    const p = sanitizePrefs(await askGemini(wish));
+    // Mã học phần: lấy từ AI và từ chính câu người dùng, rồi đối chiếu với dữ liệu thật
+    const typed = (wish.toUpperCase().match(/[A-Z]{2,4}\d{4}Q?/g) || []);
+    const want = [...new Set([...p.courses, ...typed])];
+    const codes = want.filter(c => S.idx.courses.has(c)), unknown = want.filter(c => !S.idx.courses.has(c));
+    if (!codes.length) return say('Không tìm thấy mã học phần hợp lệ trong yêu cầu.' + (unknown.length ? ' Mã không có trong dữ liệu: ' + unknown.join(', ') : ''));
+    say('Đang tìm phương án không xung đột...');
+    await new Promise(r => setTimeout(r, 30));                       // nhường trình duyệt cập nhật giao diện
+    let relaxed = false, optsBy = {}, result = null;
+    for (const strict of [true, false]) {
+      codes.forEach(c => optsBy[c] = buildOptions(c, p, strict));
+      const empty = codes.filter(c => !optsBy[c].length);
+      if (!empty.length) result = solveSchedule(codes, optsBy, p);
+      if (result) { relaxed = !strict; break; }
+      if (!strict) {
+        return say(empty.length ? `Không có lớp nào khớp bộ lọc cho: ${empty.join(', ')}. Hãy nới điều kiện (khóa, chương trình, từ khóa ghi chú).`
+          : 'Không có cách xếp nào hết xung đột với các học phần này. Hãy bỏ bớt một học phần hoặc đổi điều kiện.');
+      }
+    }
+    S.placed = S.placed.filter(id => !codes.includes(sec(id).hp));
+    result.forEach(([c, o]) => { o.secs.forEach(s => S.placed.push(s.id)); if (!S.sel.includes(c)) addCourse(c); });
+    S.active = codes[0]; save(); renderAll();
+    const lines = result.map(([c, o]) => `${c}: lớp ${o.secs.map(s => s.id).join(' + ')}`);
+    say([p.summary, ...lines, relaxed ? 'Lưu ý: không thỏa hết điều kiện về thứ/kíp nên đã nới lỏng, hãy xem các khối lớp.' : '',
+      unknown.length ? 'Bỏ qua mã không có trong dữ liệu: ' + unknown.join(', ') : ''].filter(Boolean).join('\n'));
+  } catch (e) { say('Lỗi: ' + e.message); }
+  finally { btn.disabled = false; }
+}
+function openAiCfg() { $('#aiKey').value = AI.key; $('#aiModel').value = AI.model; $('#aiDlg').showModal(); }
+function bindAI() {
+  $('#aiRun').addEventListener('click', runAI);
+  $('#aiCfg').addEventListener('click', openAiCfg);
+  $('#aiDlg').addEventListener('close', () => {
+    if ($('#aiDlg').returnValue !== 'ok') return;
+    AI.key = $('#aiKey').value.trim(); AI.model = $('#aiModel').value.trim() || DEFAULT_AI.model;
+    if (!AI.key) AI.key = DEFAULT_AI.key;
+    try { localStorage.setItem(LS_AI, JSON.stringify(AI)); } catch (e) { /* bỏ qua */ }
+    toast('Đã lưu cài đặt Gemini.');
+  });
+}
+
+/* ================= Kéo đổi độ rộng panel trái ================= */
+function bindSplitter() {
+  const sp = $('#splitter'), root = document.documentElement;
+  let w = 400;
+  const set = x => { w = Math.max(300, Math.min(760, Math.round(x))); root.style.setProperty('--side-w', w + 'px'); };
+  try { const v = +localStorage.getItem(LS_W); if (v) set(v); } catch (e) { /* bỏ qua */ }
+  const persist = () => { try { localStorage.setItem(LS_W, String(w)); } catch (e) { /* bỏ qua */ } };
+  sp.addEventListener('pointerdown', e => {
+    sp.setPointerCapture(e.pointerId); sp.classList.add('drag'); document.body.classList.add('resizing');
+    const move = ev => set(ev.clientX);
+    const up = () => { sp.classList.remove('drag'); document.body.classList.remove('resizing'); sp.removeEventListener('pointermove', move); sp.removeEventListener('pointerup', up); persist(); };
+    sp.addEventListener('pointermove', move); sp.addEventListener('pointerup', up);
+  });
+  sp.addEventListener('keydown', e => {                              // bàn phím: mũi tên trái/phải
+    if (e.key === 'ArrowLeft') { e.preventDefault(); set(w - 24); persist(); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); set(w + 24); persist(); }
+  });
+  sp.addEventListener('dblclick', () => { set(400); persist(); });
+}
+
 /* ================= Khởi động ================= */
 function init() {
   let th = null; try { th = localStorage.getItem(LS_THEME); } catch (e) { /* bỏ qua */ }
   setTheme(th || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
-  load(); bind();
+  load(); loadAI(); bind(); bindAI(); bindSplitter();
   S.idx = { courses: new Map(), secs: new Map(), byHp: new Map(), list: [] };
   // Giữ trạng thái đã lưu đến khi dữ liệu được nạp xong (setData sẽ khôi phục)
   S.pending = { sel: S.sel, placed: S.placed, active: S.active };
