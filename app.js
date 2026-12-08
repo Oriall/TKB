@@ -449,19 +449,117 @@ function bindDnD() {
     e.dataTransfer.effectAllowed = grid ? 'move' : 'copy';
     requestAnimationFrame(() => el.classList.add('dragging'));
     if (!grid) highlight(id);
+    else { $('#dragHint').hidden = false; setTimeout(() => S.drag && showGhosts(sec(id)), 0); }   // nhấc block đã xếp: hiện các ô gợi ý
   });
   document.addEventListener('dragend', e => {
-    const d = S.drag; S.drag = null; clearHl(); wrap.classList.remove('over');
+    const d = S.drag; S.drag = null; clearHl(); clearGhosts(); wrap.classList.remove('over');
     document.querySelectorAll('.dragging').forEach(x => x.classList.remove('dragging'));
     // Thả khối đã xếp ra ngoài lưới (không có đích hợp lệ) thì gỡ lớp
     if (d && d.from === 'grid' && e.dataTransfer.dropEffect === 'none') removeSection(d.id);
   });
-  wrap.addEventListener('dragover', e => { if (S.drag) { e.preventDefault(); e.dataTransfer.dropEffect = S.drag.from === 'grid' ? 'move' : 'copy'; wrap.classList.add('over'); } });
+  wrap.addEventListener('dragover', e => { if (S.drag) { e.preventDefault(); e.dataTransfer.dropEffect = S.drag.from === 'grid' ? 'move' : 'copy'; wrap.classList.add('over'); hotGhost(e.target); } });
   wrap.addEventListener('dragleave', e => { if (!wrap.contains(e.relatedTarget)) wrap.classList.remove('over'); });
   wrap.addEventListener('drop', e => {
     e.preventDefault(); wrap.classList.remove('over');
-    if (S.drag && S.drag.from === 'panel') addSection(S.drag.id);   // thả vào bất kỳ vùng nào của lưới
+    const d = S.drag;
+    if (d && d.from === 'panel') addSection(d.id);                   // thả vào bất kỳ vùng nào của lưới
+    else if (d && d.from === 'grid') {                               // thả block đã xếp lên ô gợi ý thì đổi lớp
+      const gh = e.target.closest('.ghost'), g = gh && S.ghosts[+gh.dataset.gi];
+      if (g) pickReplace(d.id, g.alts);
+    }
   });
+}
+
+/* ================= Đổi lớp: nhấc block đã xếp lên để thấy các chỗ có thể thay ================= */
+/** Các lớp có thể thay cho lớp s (cùng học phần, cùng vai trò). BT chỉ đổi sang BT của cùng LT. */
+function alternatives(s) {
+  if (s.type === 'LT' && S.placed.some(p => { const b = sec(p); return b.type === 'BT' && b.link === s.id; })) return null;   // LT đang có BT kèm
+  const linked = x => x.type === 'BT' && x.link && x.link !== x.id;
+  let alts = (S.idx.byHp.get(s.hp) || []).filter(x => x.id !== s.id && !S.placed.includes(x.id) && x.type === s.type);
+  if (linked(s)) alts = alts.filter(x => x.link === s.link);       // cùng LT kèm
+  else if (s.type === 'BT') alts = alts.filter(x => !linked(x));
+  if (S.active === s.hp) alts = alts.filter(passFilter);            // tôn trọng bộ lọc đang bật ở panel trái
+  return alts;
+}
+const slotKey = a => a.meets.map(m => `${m.day}|${m.kip}|${m.bd}-${m.kt}`).sort().join(';');
+/** Gom các lớp thay thế theo khung giờ (bỏ qua tuần) để mỗi khung giờ chỉ hiện một ô gợi ý */
+function swapGroups(s) {
+  const alts = alternatives(s) || [];
+  const others = S.placed.filter(p => p !== s.id).flatMap(p => sec(p).meets);
+  const map = new Map();
+  alts.forEach(a => {
+    const bad = a.meets.some(m => others.some(o => meetConflict(m, o)));
+    const k = slotKey(a);
+    if (!map.has(k)) map.set(k, { meets: a.meets, alts: [] });
+    map.get(k).alts.push({ s: a, bad });
+  });
+  return [...map.values()];
+}
+function showGhosts(s) {
+  if (alternatives(s) === null) { toast('Lớp LT này đang có BT kèm. Hãy đổi lớp BT, hoặc dùng "Đổi lớp" trong chi tiết.'); S.ghosts = []; return; }
+  const groups = swapGroups(s); S.ghosts = groups;
+  if (!groups.length) { toast('Không có lớp nào khác để thay (kiểm tra bộ lọc bên trái).'); return; }
+  const per = {}; DAYS.forEach(d => per[d] = []);
+  groups.forEach((g, gi) => g.meets.forEach(m => { if (per[m.day]) per[m.day].push({ g, gi, m }); }));
+  DAYS.forEach(d => {
+    const items = per[d], col = $(`.daycol[data-d="${d}"]`);
+    if (!col || !items.length) return;
+    layoutLanes(items);                                               // chia làn khi các ô gợi ý chồng nhau
+    col.insertAdjacentHTML('beforeend', items.map(it => {
+      const ok = it.g.alts.some(a => !a.bad), span = it.m.r1 - it.m.r0 + 1;
+      return `<div class="ghost ${ok ? 'ok' : 'bad'}" data-gi="${it.gi}" style="top:calc(var(--rh) * ${it.m.r0});height:calc(var(--rh) * ${span} - 2px);left:${it.lane / it.n * 100}%;width:calc(${100 / it.n}% - 2px)">
+        <b>${esc(fmtTime(it.m.time))}</b><span>${it.g.alts.length} lớp${ok ? '' : ', đụng lịch'}</span></div>`;
+    }).join(''));
+  });
+}
+function clearGhosts() {
+  document.querySelectorAll('.ghost').forEach(x => x.remove());
+  S.ghosts = []; S.hotGi = null; $('#dragHint').hidden = true;
+}
+/** Làm sáng mọi ô gợi ý cùng khung giờ khi rê chuột qua một ô */
+function hotGhost(target) {
+  const gh = target.closest && target.closest('.ghost'), gi = gh ? gh.dataset.gi : null;
+  if (gi === S.hotGi) return;
+  S.hotGi = gi;
+  document.querySelectorAll('.ghost.hot').forEach(x => x.classList.remove('hot'));
+  if (gi != null) document.querySelectorAll(`.ghost[data-gi="${gi}"]`).forEach(x => x.classList.add('hot'));
+}
+/** Thay lớp cũ bằng lớp mới, giữ nguyên vị trí trong danh sách đã xếp */
+function doReplace(oldId, newId) {
+  const i = S.placed.indexOf(oldId);
+  if (i < 0 || !S.idx.secs.has(newId)) return;
+  S.placed[i] = newId; save(); renderAll();
+  toast(`Đã đổi lớp ${oldId} sang lớp ${newId}.` + (S.conf.length ? ' Có xung đột, hãy xem các khối viền đỏ.' : ''));
+}
+function pickReplace(oldId, list) {
+  if (list.length === 1) doReplace(oldId, list[0].s.id); else openPicker(oldId, list);
+}
+function openPicker(oldId, list) {
+  const old = sec(oldId);
+  $('#pickTitle').textContent = `Chọn lớp thay cho lớp ${oldId} (${old.hp})`;
+  $('#pickList').innerHTML = [...list].sort((a, b) => a.bad - b.bad || a.s.id - b.s.id).map(({ s, bad }) =>
+    `<button class="pickitem ${bad ? 'bad' : ''}" data-id="${s.id}" data-old="${oldId}">
+      <span><b>Lớp ${s.id}</b> <span class="badge type">${esc(s.type)}</span> ${bad ? '<span class="badge tn">Đụng lịch</span>' : ''}</span>
+      <span class="n">${esc(s.note || 'Không có ghi chú')}</span>
+      <span class="m">${s.meets.map(m => `Thứ ${m.day} ${esc(fmtTime(m.time))}, ${esc(roomLabel(m.room))}, tuần ${esc(m.weeks)}`).join('; ')}</span>
+      <span class="m">Sĩ số tối đa ${s.max ?? '?'}</span></button>`).join('');
+  $('#pick').showModal();
+}
+/** Đổi lớp từ hộp chi tiết (dùng được bằng bàn phím và cảm ứng, không cần kéo thả) */
+function openSwap(id) {
+  const s = sec(id), alts = alternatives(s);
+  if (alts === null) return toast('Lớp LT này đang có BT kèm. Hãy đổi lớp BT.');
+  const list = swapGroups(s).flatMap(g => g.alts);
+  if (!list.length) return toast('Không có lớp nào khác để thay (kiểm tra bộ lọc bên trái).');
+  openPicker(id, list);
+}
+function bindSwap() {
+  $('#pickList').addEventListener('click', e => {
+    const b = e.target.closest('.pickitem'); if (!b) return;
+    $('#pick').close(); doReplace(+b.dataset.old, +b.dataset.id);
+  });
+  $('#pickCancel').addEventListener('click', () => $('#pick').close());
+  $('#infoSwap').addEventListener('click', () => { const id = +$('#info').dataset.sid; $('#info').close(); openSwap(id); });
 }
 
 /* ================= Gợi ý nhập mã học phần ================= */
@@ -557,7 +655,7 @@ function bind() {
   const drawer = open => document.body.classList.toggle('drawer-open', open);
   $('#btnDrawer').addEventListener('click', () => drawer(true));
   $('#scrim').addEventListener('click', () => drawer(false));
-  bindDnD();
+  bindDnD(); bindSwap();
 }
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
@@ -616,7 +714,7 @@ async function askGemini(wish) {
   };
   if (PROXY_URL) {                                                   // gọi qua proxy: khóa không nằm trong trang
     const r = await fetch(PROXY_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wish }) });
-    if (!r.ok) throw new Error(`Máy chủ AI trả lỗi ${r.status}.`);
+    if (!r.ok) throw new Error(`Máy chủ AI trả lỗi ${r.status}. ${(await r.text()).slice(0, 220)}`);
     const jp = await r.json();
     return JSON.parse((jp.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join(''));
   }

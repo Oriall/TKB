@@ -139,6 +139,7 @@
 <dialog id="info" class="dlg wide">
   <div id="infoBody"></div>
   <div class="dlgbtn">
+    <button class="btn" id="infoSwap"><svg class="ic"><use href="#i-calendar"/></svg><span>Đổi lớp</span></button>
     <button class="btn danger" id="infoRemove"><svg class="ic"><use href="#i-trash"/></svg><span>Gỡ khỏi thời khóa biểu</span></button>
     <button class="btn" id="infoClose">Đóng</button>
   </div>
@@ -153,6 +154,14 @@
     <div class="dlgbtn"><button class="btn" value="cancel">Hủy</button><button class="btn primary" value="ok">Lưu</button></div>
   </form>
 </dialog>
+
+<dialog id="pick" class="dlg wide">
+  <h2 id="pickTitle"></h2>
+  <div class="picklist" id="pickList"></div>
+  <div class="dlgbtn"><button class="btn" id="pickCancel">Hủy</button></div>
+</dialog>
+
+<div class="draghint" id="dragHint" hidden>Thả vào ô gợi ý để đổi lớp. Thả ra ngoài bảng để gỡ lớp.</div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
