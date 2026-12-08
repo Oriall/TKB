@@ -1,0 +1,581 @@
+/* Sắp xếp thời khóa biểu kỳ 20262 - HTML/CSS/JS thuần, một đối tượng state duy nhất */
+(() => {
+'use strict';
+
+/* ================= Hằng số & tiện ích ================= */
+const DAYS = [2, 3, 4, 5, 6, 7];
+const WEEKS = Array.from({ length: 20 }, (_, i) => 22 + i);           // tuần 22 đến 41
+const HUES = [162, 212, 28, 282, 342, 52, 190, 100, 320, 240];
+const ROW_LABEL = [
+  ...['06:45', '07:30', '08:25', '09:20', '10:15', '11:00'].map((t, i) => ['Sáng', i + 1, t]),
+  ...['12:30', '13:15', '14:10', '15:05', '16:00', '16:45'].map((t, i) => ['Chiều', i + 1, t]),
+  ...['17:30', '18:00', '18:30', '19:00', '19:30', '20:00'].map(t => ['Tối', 0, t])
+];
+const REQUIRED = ['Mã_lớp', 'Mã_lớp_kèm', 'Mã_HP', 'Tên_HP', 'Khối_lượng', 'Ghi_chú', 'Loại_lớp', 'Buổi_số', 'Thứ',
+  'Thời_gian', 'BĐ', 'KT', 'Kíp', 'Tuần', 'Phòng', 'Cần_TN', 'SL_Max', 'Khóa', 'Mã_QL', 'TeachingType', 'Tuần QS', 'Trường_Viện_Khoa'];
+const LS_STATE = 'tkb20262.state', LS_THEME = 'tkb20262.theme';
+
+const $ = (s, r = document) => r.querySelector(s);
+const ic = (n, c = '') => `<svg class="ic ${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Bỏ dấu + hạ chữ thường để tìm kiếm không phân biệt hoa thường/dấu
+const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+const toInt = v => { const n = parseInt(String(v).trim(), 10); return Number.isFinite(n) ? n : null; };
+const fmtTime = t => /^\d{4}-\d{4}$/.test(t) ? `${t.slice(0, 2)}:${t.slice(2, 4)}-${t.slice(5, 7)}:${t.slice(7)}` : t;
+const roomLabel = r => r === 'x' ? 'Chưa xếp phòng' : r;
+
+/* ================= State duy nhất ================= */
+const S = {
+  idx: null,            // chỉ mục dữ liệu: courses, secs, byHp, list
+  raw: null,            // dữ liệu chuẩn hóa (để xuất data.json)
+  sel: [],              // mã học phần đã chọn
+  placed: [],           // mã lớp đã xếp
+  hues: {},             // màu theo học phần
+  week: 'all',
+  active: null,         // học phần đang xem danh sách lớp
+  f: { kh: '', ql: '', kip: '', day: '', q: '' },
+  drag: null, conf: [], tab: 'conf', sugg: [], suggI: -1
+};
+
+/* ================= Parse tuần ================= */
+const wcache = new Map();
+/** "22,25-31,33-40" -> Set các số tuần. Đoạn là số đơn hoặc khoảng a-b. */
+function parseWeeks(str) {
+  str = String(str || '').trim();
+  if (wcache.has(str)) return wcache.get(str);
+  const out = new Set();
+  str.split(',').forEach(p => {
+    p = p.trim();
+    const m = p.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (m) for (let i = +m[1]; i <= +m[2]; i++) out.add(i);
+    else if (/^\d+$/.test(p)) out.add(+p);
+  });
+  wcache.set(str, out);
+  return out;
+}
+/** Mảng tuần -> chuỗi rút gọn "22,25-31" */
+function fmtWeeks(arr) {
+  const a = [...arr].sort((x, y) => x - y), parts = [];
+  for (let i = 0; i < a.length;) {
+    let j = i;
+    while (j + 1 < a.length && a[j + 1] === a[j] + 1) j++;
+    parts.push(j > i ? `${a[i]}-${a[j]}` : `${a[i]}`);
+    i = j + 1;
+  }
+  return parts.join(',');
+}
+const inter = (a, b) => [...a].filter(x => b.has(x)).sort((x, y) => x - y);
+
+/* ================= Nạp & chuẩn hóa dữ liệu ================= */
+/** Dựng dữ liệu chuẩn hóa từ các dòng Excel: mỗi dòng là một buổi, gom theo Mã_lớp thành lớp. */
+function normalizeRows(header, rows) {
+  const ix = {}; header.forEach((h, i) => ix[h] = i);
+  const g = (r, k) => r[ix[k]] == null ? '' : String(r[ix[k]]).trim();
+  const courses = new Map(), secs = new Map();
+  rows.forEach(r => {
+    const id = toInt(g(r, 'Mã_lớp'));
+    if (id == null) return;
+    const hp = g(r, 'Mã_HP');
+    if (!courses.has(hp)) {
+      const kl = g(r, 'Khối_lượng'), m = kl.match(/^([\d.]+)/);
+      courses.set(hp, { code: hp, name: g(r, 'Tên_HP'), load: kl, credits: m ? parseFloat(m[1]) : 0, faculty: g(r, 'Trường_Viện_Khoa') });
+    }
+    if (!secs.has(id)) secs.set(id, {
+      id, hp, type: g(r, 'Loại_lớp'), link: toInt(g(r, 'Mã_lớp_kèm')),
+      kh: g(r, 'Khóa').split(',').map(x => x.trim()).filter(Boolean),
+      kip: g(r, 'Kíp').toLowerCase(), note: g(r, 'Ghi_chú'), ql: g(r, 'Mã_QL'), tt: g(r, 'TeachingType'),
+      tn: g(r, 'Cần_TN') === 'TN', qs: g(r, 'Tuần QS'), max: toInt(g(r, 'SL_Max')), meets: []
+    });
+    secs.get(id).meets.push({
+      no: toInt(g(r, 'Buổi_số')), day: toInt(g(r, 'Thứ')), bd: toInt(g(r, 'BĐ')), kt: toInt(g(r, 'KT')),
+      time: g(r, 'Thời_gian'), kip: g(r, 'Kíp').toLowerCase(), weeks: g(r, 'Tuần'), room: g(r, 'Phòng')
+    });
+  });
+  secs.forEach(s => s.meets.sort((a, b) => (a.no || 0) - (b.no || 0)));
+  return { courses: [...courses.values()], sections: [...secs.values()] };
+}
+/** Số phút trong ngày từ dạng hhmm (ví dụ 1745 -> 1065) */
+const hm = v => Math.floor(v / 100) * 60 + v % 100;
+/** Hàng đầu/cuối trên lưới của một buổi (0-5 sáng, 6-11 chiều, 12-17 tối). Lớp tối dùng giờ thật. */
+function rowsOf(m) {
+  const cl = x => Math.max(0, Math.min(5, x));
+  if (m.kip === 'tối') {
+    const a = hm(m.bd), b = hm(m.kt);
+    return [12 + cl(Math.floor((a - 1050) / 30)), 12 + cl(Math.ceil((b - 1050) / 30) - 1)];
+  }
+  const o = m.kip === 'chiều' ? 6 : 0;
+  return [o + cl(m.bd - 1), o + cl(m.kt - 1)];
+}
+/** Đánh chỉ mục theo Mã_HP và Mã_lớp để tra cứu nhanh (chỉ dựng DOM cho học phần đang chọn). */
+function buildIndex(raw) {
+  const courses = new Map(), secs = new Map(), byHp = new Map();
+  raw.courses.forEach(c => courses.set(c.code, c));
+  raw.sections.forEach(s => {
+    s.meets.forEach(m => { m.w = parseWeeks(m.weeks); [m.r0, m.r1] = rowsOf(m); });
+    s.qsw = parseWeeks(s.qs); s._n = norm(s.note);
+    secs.set(s.id, s);
+    if (!byHp.has(s.hp)) byHp.set(s.hp, []);
+    byHp.get(s.hp).push(s);
+  });
+  byHp.forEach(a => a.sort((x, y) => x.id - y.id));
+  const list = raw.courses.map(c => ({ c, n: norm(c.code + ' ' + c.name), nc: norm(c.code) }));
+  return { courses, secs, byHp, list };
+}
+function setData(raw) {
+  S.raw = raw; S.idx = buildIndex(raw);
+  if (S.pending) { Object.assign(S, S.pending); S.pending = null; }
+  S.sel = S.sel.filter(h => S.idx.courses.has(h));
+  S.placed = S.placed.filter(id => S.idx.secs.has(id));
+  if (!S.idx.courses.has(S.active)) S.active = S.sel[0] || null;
+  $('#hpInput').disabled = false; $('#hpAdd').disabled = false; $('#btnDataJson').disabled = false;
+  save(); renderAll();
+}
+function setStatus(kind, msg) {
+  const el = $('#status');
+  el.className = 'status' + (kind ? ' show ' + kind : '');
+  el.innerHTML = kind === 'loading' ? `<span class="spin"></span><span>${esc(msg)}</span>` : kind === 'error' ? `${ic('alert')}<span>${esc(msg)}</span>` : '';
+}
+/** Tự đọc data.json cùng thư mục khi mở trang */
+async function autoLoad() {
+  setStatus('loading', 'Đang tải dữ liệu thời khóa biểu...');
+  try {
+    const res = await fetch('data.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    setData(await res.json()); setStatus('');
+  } catch (e) {
+    setStatus('error', 'Chưa đọc được data.json (cần mở bằng máy chủ tĩnh). Hãy bấm "Nhập file Excel" để nạp dữ liệu.');
+  }
+}
+/** Nhập file .xlsx bằng SheetJS, kiểm tra cột bắt buộc */
+async function importExcel(file) {
+  setStatus('loading', 'Đang đọc ' + file.name + '...');
+  try {
+    if (typeof XLSX === 'undefined') throw new Error('Không tải được thư viện SheetJS (kiểm tra kết nối mạng).');
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const ws = wb.Sheets['TKB20262'] || wb.Sheets[wb.SheetNames[0]];
+    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+    const hi = aoa.findIndex(r => r.some(c => String(c).trim() === 'Mã_lớp'));   // dòng tiêu đề thật (dòng 5)
+    if (hi < 0) throw new Error('Không tìm thấy dòng tiêu đề chứa cột "Mã_lớp".');
+    const header = aoa[hi].map(c => String(c).trim());
+    const miss = REQUIRED.filter(c => !header.includes(c));
+    if (miss.length) throw new Error('Thiếu cột bắt buộc: ' + miss.join(', '));
+    const raw = normalizeRows(header, aoa.slice(hi + 1));
+    if (!raw.sections.length) throw new Error('File không có dòng dữ liệu hợp lệ.');
+    setData(raw); setStatus('');
+    toast(`Đã nạp ${raw.courses.length} học phần, ${raw.sections.length} lớp. Có thể bấm "Xuất data.json".`);
+  } catch (e) { setStatus('error', 'Lỗi file: ' + e.message); }
+}
+
+/* ================= Lưu trạng thái ================= */
+function save() {
+  try { localStorage.setItem(LS_STATE, JSON.stringify({ sel: S.sel, placed: S.placed, hues: S.hues, week: S.week, active: S.active })); } catch (e) { /* bỏ qua */ }
+}
+function load() {
+  try {
+    const o = JSON.parse(localStorage.getItem(LS_STATE) || 'null');
+    if (o) Object.assign(S, { sel: o.sel || [], placed: o.placed || [], hues: o.hues || {}, week: o.week || 'all', active: o.active || null });
+  } catch (e) { /* bỏ qua */ }
+}
+function download(name, text, type = 'application/json') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+let toastT;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 3600);
+}
+/** Hộp thoại xác nhận (Promise<boolean>) */
+function ask(title, msg, ok, cancel = 'Hủy') {
+  return new Promise(res => {
+    const d = $('#dlg');
+    $('#dlgTitle').textContent = title; $('#dlgMsg').textContent = msg;
+    $('#dlgOk').textContent = ok; $('#dlgCancel').textContent = cancel;
+    d.returnValue = 'cancel';
+    d.addEventListener('close', () => res(d.returnValue === 'ok'), { once: true });
+    d.showModal();
+  });
+}
+
+/* ================= Logic học phần / lớp ================= */
+const sec = id => S.idx.secs.get(id);
+/** Nhóm LT-BT: BT có Mã_lớp_kèm khác chính nó thuộc nhóm của LT kèm; các lớp còn lại là nhóm riêng. */
+const groupOf = s => (s.type === 'BT' && s.link && s.link !== s.id) ? s.link : s.id;
+const hueOf = hp => S.hues[hp] ?? 200;
+
+function addCourse(code) {
+  if (!S.idx.courses.has(code)) return false;
+  if (!S.sel.includes(code)) {
+    S.sel.push(code);
+    const used = new Set(Object.entries(S.hues).filter(([h]) => S.sel.includes(h)).map(e => e[1]));
+    S.hues[code] = HUES.find(h => !used.has(h)) ?? HUES[S.sel.length % HUES.length];
+  }
+  S.active = code; save(); renderAll();
+  return true;
+}
+function removeCourse(code) {
+  S.placed = S.placed.filter(id => sec(id).hp !== code);
+  S.sel = S.sel.filter(h => h !== code); delete S.hues[code];
+  if (S.active === code) S.active = S.sel[0] || null;
+  save(); renderAll();
+}
+/** Thêm lớp vào TKB: tự kéo theo LT kèm; mỗi học phần chỉ giữ một nhóm lớp (hỏi trước khi thay thế). */
+async function addSection(id) {
+  const s = sec(id);
+  if (!s || S.placed.includes(id)) { if (s) toast('Lớp ' + id + ' đã có trong thời khóa biểu.'); return; }
+  const g = groupOf(s);
+  const others = S.placed.filter(p => sec(p).hp === s.hp && groupOf(sec(p)) !== g);
+  if (others.length) {
+    const ok = await ask('Thay thế lớp đã chọn?', `Học phần ${s.hp} đã có lớp ${others.join(', ')} trong thời khóa biểu. Thay bằng lớp ${id}?`, 'Thay thế');
+    if (!ok) return;
+    S.placed = S.placed.filter(p => !others.includes(p));
+  }
+  let extra = '';
+  if (s.link && s.link !== s.id && S.idx.secs.has(s.link) && !S.placed.includes(s.link)) {
+    S.placed.push(s.link); extra = ` và lớp LT kèm ${s.link}`;
+  }
+  S.placed.push(id);
+  if (!S.sel.includes(s.hp)) addCourse(s.hp); else { S.active = s.hp; }
+  save(); renderAll();
+  toast(`Đã thêm lớp ${id}${extra}.`);
+}
+/** Gỡ lớp; nếu là BT có LT kèm đang xếp thì hỏi có gỡ cả LT không. */
+async function removeSection(id) {
+  const s = sec(id); if (!s) return;
+  let both = false;
+  if (s.type === 'BT' && s.link && s.link !== s.id && S.placed.includes(s.link))
+    both = await ask('Gỡ cả lớp LT kèm?', `Lớp BT ${id} đi kèm lớp LT ${s.link}. Bạn muốn gỡ luôn lớp LT?`, 'Gỡ cả hai', 'Chỉ gỡ BT');
+  S.placed = S.placed.filter(p => p !== id && !(both && p === s.link));
+  save(); renderAll();
+}
+
+/* ================= Xung đột & cảnh báo ================= */
+/** Hai buổi xung đột khi cùng thứ, cùng kíp, tiết (hoặc giờ) giao nhau và tập tuần giao nhau khác rỗng. */
+function meetConflict(a, b) {
+  if (a.day !== b.day || a.kip !== b.kip || !(a.bd <= b.kt && b.bd <= a.kt)) return null;
+  const w = inter(a.w, b.w);
+  return w.length ? w : null;
+}
+function computeConflicts() {
+  const items = [];
+  S.placed.forEach(id => { const s = sec(id); if (s) s.meets.forEach(m => items.push({ s, m })); });
+  const out = [];
+  for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+    if (items[i].s.id === items[j].s.id) continue;
+    const wk = meetConflict(items[i].m, items[j].m);
+    if (wk) out.push({ a: items[i], b: items[j], wk });
+  }
+  return out;
+}
+/** Cảnh báo bổ sung (không chặn): phòng "x", lớp TN K71 trùng Tuần QS */
+function computeWarnings() {
+  const out = [];
+  S.placed.forEach(id => {
+    const s = sec(id);
+    if (s.meets.some(m => m.room === 'x')) out.push({ s, text: 'Chưa xếp phòng.' });
+    if (s.tn && s.kh.includes('K71') && s.qsw.size) {
+      const all = new Set(); s.meets.forEach(m => m.w.forEach(w => all.add(w)));
+      const w = inter(all, s.qsw);
+      if (w.length) out.push({ s, text: `Lớp thí nghiệm K71 có tuần học trùng tuần QS (tuần ${fmtWeeks(w)}), nên tránh xếp thực hành vào các tuần này.` });
+    }
+  });
+  return out;
+}
+const cname = s => `${s.hp} (lớp ${s.id})`;
+const dayTime = m => `Thứ ${m.day}, ${fmtTime(m.time)}`;
+
+/* ================= Hiển thị ================= */
+function renderAll() {
+  renderSel(); renderFilters(); renderCards(); renderWeeks(); renderGrid(); renderStats(); renderPanel();
+}
+function renderSel() {
+  $('#selList').innerHTML = S.sel.map(code => {
+    const c = S.idx.courses.get(code);
+    return `<li class="chip ${code === S.active ? 'active' : ''}" style="--h:${hueOf(code)}" data-hp="${esc(code)}" tabindex="0" role="button" aria-label="Xem lớp của ${esc(code)}">
+      <span class="dot"></span><div class="t"><b>${esc(code)}</b><span title="${esc(c.name)}">${esc(c.name)}</span></div>
+      <span class="tc">${c.credits} TC</span>
+      <button data-rm="${esc(code)}" aria-label="Xóa học phần ${esc(code)}">${ic('x')}</button></li>`;
+  }).join('');
+}
+function renderFilters() { $('#filters').hidden = !S.active; }
+function passFilter(s) {
+  const f = S.f;
+  return (!f.kh || s.kh.includes(f.kh)) && (!f.ql || s.ql === f.ql) &&
+    (!f.kip || s.meets.some(m => m.kip === f.kip)) && (!f.day || s.meets.some(m => m.day === +f.day)) &&
+    (!f.q || s._n.includes(norm(f.q)));
+}
+function cardHtml(s) {
+  const placed = S.placed.includes(s.id);
+  const lt = (s.type === 'BT' && s.link && s.link !== s.id) ? s.link : null;
+  const meets = s.meets.map(m => `<li class="${m.room === 'x' ? 'noroom' : ''}">${ic('clock')}<b>Thứ ${m.day}</b><span>${esc(fmtTime(m.time))}</span>${ic('pin')}<span>${esc(roomLabel(m.room))}</span></li>`).join('');
+  return `<article class="card ${placed ? 'placed' : ''}" draggable="true" data-sid="${s.id}">
+    <div class="r1"><span class="grip">${ic('grip')}</span><span class="id">${s.id}</span>
+      <span class="badge type">${esc(s.type)}</span>
+      ${s.tn ? `<span class="badge tn">${ic('flask')}TN</span>` : ''}
+      ${s.tt ? `<span class="badge">${esc(s.tt)}</span>` : ''}
+      ${s.kh.length ? `<span class="badge">${esc(s.kh.join(','))}</span>` : ''}</div>
+    <div class="note">${esc(s.note || 'Không có ghi chú')}</div>
+    <ul>${meets}</ul>
+    <div class="foot"><div class="meta"><span>${ic('user')}${s.max ?? '?'}</span>${lt ? `<span>${ic('link')}Kèm LT: ${lt}</span>` : ''}</div>
+      ${placed ? `<button class="btn sm" data-rem="${s.id}" aria-label="Gỡ lớp ${s.id}">${ic('x')}Gỡ</button>`
+        : `<button class="btn primary sm" data-add="${s.id}" aria-label="Thêm lớp ${s.id} vào thời khóa biểu">${ic('plus')}Thêm</button>`}</div>
+  </article>`;
+}
+function renderCards() {
+  const box = $('#cards'), head = $('#cardHead');
+  if (!S.idx) { box.innerHTML = ''; head.hidden = true; return; }
+  if (!S.active) {
+    head.hidden = true;
+    box.innerHTML = `<div class="empty"><h3>Bắt đầu xếp thời khóa biểu</h3><ol>
+      <li>Nhập mã hoặc tên học phần rồi nhấn Enter.</li><li>Lọc danh sách lớp theo khóa, kíp, thứ.</li>
+      <li>Kéo thẻ lớp vào lưới bên phải, hoặc bấm "Thêm".</li></ol></div>`;
+    return;
+  }
+  const c = S.idx.courses.get(S.active), all = S.idx.byHp.get(S.active) || [], list = all.filter(passFilter);
+  head.hidden = false;
+  head.innerHTML = `<b>${esc(c.code)} - ${esc(c.name)}</b><span>${c.credits} tín chỉ (${esc(c.load)}). Hiển thị ${list.length} / ${all.length} lớp.</span>`;
+  box.innerHTML = list.length ? list.map(cardHtml).join('') : `<div class="empty">Không có lớp nào khớp bộ lọc. Hãy nới lỏng điều kiện lọc.</div>`;
+  box.scrollTop = 0;
+}
+function renderWeeks() {
+  $('#weekBar').innerHTML = `<button class="wall" data-w="all" aria-pressed="${S.week === 'all'}">Tất cả tuần</button>` +
+    WEEKS.map(w => `<button data-w="${w}" aria-pressed="${S.week === w}" aria-label="Tuần ${w}">${w}</button>`).join('');
+}
+/** Chia làn cho các khối chồng nhau trong cùng một cột thứ để không đè lên nhau */
+function layoutLanes(items) {
+  items.sort((a, b) => a.m.r0 - b.m.r0 || a.m.r1 - b.m.r1);
+  let cluster = [], end = -1;
+  const flush = () => {
+    const lanes = [];
+    cluster.forEach(it => {
+      let l = lanes.findIndex(e => e < it.m.r0);
+      if (l < 0) { l = lanes.length; lanes.push(-1); }
+      lanes[l] = it.m.r1; it.lane = l;
+    });
+    cluster.forEach(it => it.n = lanes.length);
+  };
+  items.forEach(it => {
+    if (cluster.length && it.m.r0 > end) { flush(); cluster = []; end = -1; }
+    cluster.push(it); end = Math.max(end, it.m.r1);
+  });
+  if (cluster.length) flush();
+}
+function renderGrid() {
+  const w = S.week;
+  S.conf = computeConflicts();
+  const bad = new Set();
+  S.conf.forEach(c => { if (w === 'all' || c.wk.includes(w)) { bad.add(c.a.s.id + ':' + c.a.m.no); bad.add(c.b.s.id + ':' + c.b.m.no); } });
+  const perDay = {}; DAYS.forEach(d => perDay[d] = []);
+  S.placed.forEach(id => {
+    const s = sec(id);
+    s.meets.forEach(m => { if (perDay[m.day] && (w === 'all' || m.w.has(w))) perDay[m.day].push({ s, m }); });
+  });
+  let h = `<div class="tt"><div class="hd corner">Tiết / giờ</div>` + DAYS.map(d => `<div class="hd">Thứ ${d}</div>`).join('');
+  h += `<div class="labels">` + ROW_LABEL.map((r, i) =>
+    `<div class="lab ${i === 6 || i === 12 ? 'k1' : ''}">${r[1] ? `<b>${r[0]} - tiết ${r[1]}</b>` : `<b>Tối</b>`}<span>${r[2]}</span></div>`).join('') + `</div>`;
+  DAYS.forEach(d => {
+    const items = perDay[d]; layoutLanes(items);
+    h += `<div class="daycol" data-d="${d}">` + ROW_LABEL.map((_, r) => `<div class="cell ${r === 6 || r === 12 ? 'edge' : ''}" data-d="${d}" data-r="${r}"></div>`).join('');
+    items.forEach(it => {
+      const { s, m } = it, span = m.r1 - m.r0 + 1, isBad = bad.has(s.id + ':' + m.no);
+      h += `<div class="blk ${isBad ? 'bad' : ''}" draggable="true" tabindex="0" role="button" data-sid="${s.id}" data-no="${m.no}"
+        aria-label="${esc(s.hp)} lớp ${s.id}, ${dayTime(m)}${isBad ? ', có xung đột' : ''}" style="--h:${hueOf(s.hp)};top:calc(var(--rh) * ${m.r0});height:calc(var(--rh) * ${span} - 2px);left:${it.lane / it.n * 100}%;width:calc(${100 / it.n}% - 2px)">
+        <b>${esc(s.hp)}</b><span>Lớp ${s.id}</span>${span > 1 ? `<span>${esc(roomLabel(m.room))}</span><span>${esc(fmtTime(m.time))}</span>` : ''}
+        ${w === 'all' && span > 2 ? `<span class="wk">Tuần ${esc(m.weeks)}</span>` : ''}</div>`;
+    });
+    h += `</div>`;
+  });
+  $('#gridWrap').innerHTML = h + `</div>`;
+  $('#printHead').textContent = 'Thời khóa biểu kỳ 20262 - ' + (w === 'all' ? 'tất cả tuần' : 'tuần ' + w);
+  // Banner cảnh báo xung đột
+  const bn = $('#banner');
+  if (S.conf.length) {
+    const sample = S.conf.slice(0, 2).map(c => `${esc(cname(c.a.s))} đụng ${esc(cname(c.b.s))} (${dayTime(c.a.m)}, tuần ${fmtWeeks(c.wk)})`).join('; ');
+    bn.hidden = false;
+    bn.innerHTML = `${ic('conflict')}<div><b>Có ${S.conf.length} xung đột lịch học.</b> ${sample}${S.conf.length > 2 ? '...' : ''} <button data-go="conf">Xem tất cả</button></div>`;
+  } else bn.hidden = true;
+}
+function renderStats() {
+  const cr = S.sel.reduce((t, h) => t + (S.idx.courses.get(h)?.credits || 0), 0);
+  const st = (n, l, bad) => `<div class="stat ${bad ? 'bad' : ''}"><b>${n}</b><span>${l}</span></div>`;
+  $('#stats').innerHTML = st(S.sel.length, 'Học phần') + st(+cr.toFixed(1), 'Tổng tín chỉ') + st(S.placed.length, 'Lớp đã xếp') + st(S.conf.length, 'Xung đột', S.conf.length > 0);
+}
+function renderPanel() {
+  const warns = computeWarnings();
+  const tabs = { conf: `Xung đột (${S.conf.length})`, warn: `Cảnh báo (${warns.length})`, list: `Lớp đã xếp (${S.placed.length})` };
+  Object.keys(tabs).forEach(k => { const b = $('[data-tab=' + k + ']'); b.textContent = tabs[k]; b.setAttribute('aria-selected', S.tab === k); });
+  let h = '';
+  if (S.tab === 'conf') h = S.conf.length ? `<ul class="plist">${S.conf.map(c =>
+    `<li>${ic('conflict', 'bad')}<span><b>${esc(cname(c.a.s))}</b> đụng <b>${esc(cname(c.b.s))}</b><br>${dayTime(c.a.m)}; tuần trùng: ${fmtWeeks(c.wk)}</span></li>`).join('')}</ul>` : `<div class="none">Chưa có xung đột nào.</div>`;
+  else if (S.tab === 'warn') h = warns.length ? `<ul class="plist">${warns.map(x => `<li>${ic('alert', 'warnic')}<span><b>${esc(cname(x.s))}</b>: ${esc(x.text)}</span></li>`).join('')}</ul>` : `<div class="none">Không có cảnh báo.</div>`;
+  else h = S.placed.length ? `<ul class="plist">${S.placed.map(id => { const s = sec(id); return `<li style="--h:${hueOf(s.hp)}"><span><b>${esc(cname(s))}</b> - ${esc(s.type)}<br>${s.meets.map(m => dayTime(m)).join('; ')}</span><button data-rem="${id}" aria-label="Gỡ lớp ${id}">${ic('x')}</button></li>`; }).join('')}</ul>` : `<div class="none">Chưa xếp lớp nào.</div>`;
+  $('#pBody').innerHTML = h;
+}
+function showInfo(id) {
+  const s = sec(id), c = S.idx.courses.get(s.hp);
+  $('#infoBody').innerHTML = `<h2>${esc(c.code)} - ${esc(c.name)}</h2><dl>
+    <dt>Mã lớp</dt><dd>${s.id} (${esc(s.type)})${s.link && s.link !== s.id ? `, kèm LT ${s.link}` : ''}</dd>
+    <dt>Ghi chú</dt><dd>${esc(s.note || '-')}</dd><dt>Sĩ số tối đa</dt><dd>${s.max ?? '?'}</dd>
+    <dt>Tín chỉ</dt><dd>${c.credits} (${esc(c.load)})</dd>
+    <dt>Các buổi</dt><dd>${s.meets.map(m => `${dayTime(m)}; ${esc(roomLabel(m.room))}<br>Tuần ${esc(m.weeks)}`).join('<br><br>')}</dd></dl>`;
+  const d = $('#info'); d.dataset.sid = id; d.showModal();
+}
+
+/* ================= Kéo thả ================= */
+/** Tô sáng các ô lớp sẽ chiếm (đỏ nếu đụng lịch đã có) khi bắt đầu kéo */
+function highlight(id) {
+  const s = sec(id); if (!s) return;
+  const ms = [...s.meets];
+  if (s.type === 'BT' && s.link && s.link !== s.id && sec(s.link) && !S.placed.includes(s.link)) ms.push(...sec(s.link).meets);
+  const placedMeets = S.placed.filter(p => p !== id).flatMap(p => sec(p).meets);
+  ms.forEach(m => {
+    const hit = placedMeets.some(o => meetConflict(m, o));
+    for (let r = m.r0; r <= m.r1; r++) {
+      const cell = $(`.cell[data-d="${m.day}"][data-r="${r}"]`);
+      if (cell) cell.classList.add('hl', ...(hit ? ['bad'] : []));
+    }
+  });
+}
+const clearHl = () => document.querySelectorAll('.cell.hl').forEach(c => c.classList.remove('hl', 'bad'));
+function bindDnD() {
+  const wrap = $('#gridWrap');
+  document.addEventListener('dragstart', e => {
+    const el = e.target.closest && e.target.closest('.card, .blk'); if (!el) return;
+    const id = +el.dataset.sid, grid = el.classList.contains('blk');
+    S.drag = { id, from: grid ? 'grid' : 'panel' };
+    e.dataTransfer.setData('text/plain', String(id));
+    e.dataTransfer.effectAllowed = grid ? 'move' : 'copy';
+    requestAnimationFrame(() => el.classList.add('dragging'));
+    if (!grid) highlight(id);
+  });
+  document.addEventListener('dragend', e => {
+    const d = S.drag; S.drag = null; clearHl(); wrap.classList.remove('over');
+    document.querySelectorAll('.dragging').forEach(x => x.classList.remove('dragging'));
+    // Thả khối đã xếp ra ngoài lưới (không có đích hợp lệ) thì gỡ lớp
+    if (d && d.from === 'grid' && e.dataTransfer.dropEffect === 'none') removeSection(d.id);
+  });
+  wrap.addEventListener('dragover', e => { if (S.drag) { e.preventDefault(); e.dataTransfer.dropEffect = S.drag.from === 'grid' ? 'move' : 'copy'; wrap.classList.add('over'); } });
+  wrap.addEventListener('dragleave', e => { if (!wrap.contains(e.relatedTarget)) wrap.classList.remove('over'); });
+  wrap.addEventListener('drop', e => {
+    e.preventDefault(); wrap.classList.remove('over');
+    if (S.drag && S.drag.from === 'panel') addSection(S.drag.id);   // thả vào bất kỳ vùng nào của lưới
+  });
+}
+
+/* ================= Gợi ý nhập mã học phần ================= */
+function updateSuggest() {
+  const q = norm($('#hpInput').value.trim()), ul = $('#hpList');
+  if (!q || !S.idx) { S.sugg = []; ul.hidden = true; $('#hpInput').setAttribute('aria-expanded', 'false'); return; }
+  S.sugg = S.idx.list.filter(x => x.n.includes(q)).sort((a, b) => (b.nc.startsWith(q)) - (a.nc.startsWith(q)) || a.c.code.localeCompare(b.c.code)).slice(0, 8);
+  S.suggI = -1;
+  ul.innerHTML = S.sugg.map((x, i) => `<li role="option" id="sg${i}" data-code="${esc(x.c.code)}"><b>${esc(x.c.code)}</b><span>${esc(x.c.name)}</span></li>`).join('');
+  ul.hidden = !S.sugg.length; $('#hpInput').setAttribute('aria-expanded', String(!!S.sugg.length));
+}
+function submitHp(code) {
+  const err = $('#hpErr'), inp = $('#hpInput');
+  const q = norm(inp.value.trim());
+  code = code || (S.suggI >= 0 ? S.sugg[S.suggI].c.code : null) ||
+    (S.idx.list.find(x => x.nc === q)?.c.code) || (S.sugg.length === 1 ? S.sugg[0].c.code : null);
+  if (!code) { err.hidden = false; err.textContent = inp.value.trim() ? `Không tìm thấy học phần "${inp.value.trim()}". Kiểm tra lại mã hoặc tên.` : 'Hãy nhập mã học phần.'; return; }
+  err.hidden = true; addCourse(code); inp.value = ''; updateSuggest();
+}
+
+/* ================= Gắn sự kiện ================= */
+function bind() {
+  const inp = $('#hpInput');
+  inp.addEventListener('input', () => { $('#hpErr').hidden = true; updateSuggest(); });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (!S.sugg.length) return;
+      S.suggI = (S.suggI + (e.key === 'ArrowDown' ? 1 : -1) + S.sugg.length) % S.sugg.length;
+      document.querySelectorAll('#hpList li').forEach((li, i) => li.setAttribute('aria-selected', i === S.suggI));
+      inp.setAttribute('aria-activedescendant', 'sg' + S.suggI);
+    } else if (e.key === 'Enter') { e.preventDefault(); submitHp(); }
+    else if (e.key === 'Escape') { $('#hpList').hidden = true; }
+  });
+  $('#hpAdd').addEventListener('click', () => submitHp());
+  $('#hpList').addEventListener('mousedown', e => { const li = e.target.closest('li'); if (li) { e.preventDefault(); submitHp(li.dataset.code); } });
+  document.addEventListener('click', e => { if (!e.target.closest('.combo')) $('#hpList').hidden = true; });
+
+  $('#selList').addEventListener('click', e => {
+    const rm = e.target.closest('[data-rm]'); if (rm) { e.stopPropagation(); removeCourse(rm.dataset.rm); return; }
+    const chip = e.target.closest('.chip'); if (chip) { S.active = chip.dataset.hp; save(); renderSel(); renderFilters(); renderCards(); }
+  });
+  $('#selList').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.classList.contains('chip')) e.target.click(); });
+
+  [['fKh', 'kh'], ['fQl', 'ql'], ['fKip', 'kip'], ['fDay', 'day']].forEach(([id, k]) => $('#' + id).addEventListener('change', e => { S.f[k] = e.target.value; renderCards(); }));
+  let t; $('#fQ').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { S.f.q = e.target.value.trim(); renderCards(); }, 150); });
+
+  // Thẻ lớp & danh sách đã xếp: nút Thêm / Gỡ (thay thế cho kéo thả, dùng được bằng bàn phím và cảm ứng)
+  document.addEventListener('click', e => {
+    const add = e.target.closest('[data-add]'); if (add) return void addSection(+add.dataset.add);
+    const rem = e.target.closest('[data-rem]'); if (rem) return void removeSection(+rem.dataset.rem);
+    const go = e.target.closest('[data-go]'); if (go) { S.tab = go.dataset.go; $('#panel').classList.remove('folded'); renderPanel(); $('#panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+  });
+  $('#weekBar').addEventListener('click', e => {
+    const b = e.target.closest('[data-w]'); if (!b) return;
+    S.week = b.dataset.w === 'all' ? 'all' : +b.dataset.w; save(); renderWeeks(); renderGrid();
+  });
+  $('#gridWrap').addEventListener('click', e => { const b = e.target.closest('.blk'); if (b) showInfo(+b.dataset.sid); });
+  $('#gridWrap').addEventListener('keydown', e => {
+    const b = e.target.closest('.blk'); if (!b) return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showInfo(+b.dataset.sid); }
+    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeSection(+b.dataset.sid); }
+  });
+  $('#infoClose').addEventListener('click', () => $('#info').close());
+  $('#infoRemove').addEventListener('click', () => { const id = +$('#info').dataset.sid; $('#info').close(); removeSection(id); });
+  document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { S.tab = b.dataset.tab; renderPanel(); }));
+  $('#btnFold').addEventListener('click', () => $('#panel').classList.toggle('folded'));
+
+  // Thanh công cụ
+  $('#btnXlsx').addEventListener('click', () => $('#fileXlsx').click());
+  $('#fileXlsx').addEventListener('change', e => { if (e.target.files[0]) importExcel(e.target.files[0]); e.target.value = ''; });
+  $('#btnDataJson').addEventListener('click', () => S.raw && download('data.json', JSON.stringify(S.raw)));
+  $('#btnExport').addEventListener('click', () => download('tkb-cua-toi.json', JSON.stringify({ sel: S.sel, placed: S.placed, hues: S.hues, week: S.week }, null, 1)));
+  $('#btnImport').addEventListener('click', () => $('#fileJson').click());
+  $('#fileJson').addEventListener('change', async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try {
+      const o = JSON.parse(await f.text());
+      if (!Array.isArray(o.sel) || !Array.isArray(o.placed)) throw new Error('sai định dạng');
+      if (!S.idx) throw new Error('chưa nạp dữ liệu học phần');
+      S.sel = o.sel.filter(h => S.idx.courses.has(h)); S.placed = o.placed.filter(id => S.idx.secs.has(id));
+      S.hues = o.hues || {}; S.week = o.week ?? 'all'; S.active = S.sel[0] || null;
+      save(); renderAll(); toast('Đã khôi phục lịch học.');
+    } catch (err) { toast('Không nhập được file lịch: ' + err.message + '.'); }
+  });
+  $('#btnPrint').addEventListener('click', () => window.print());
+  $('#btnClear').addEventListener('click', async () => {
+    if (!S.sel.length && !S.placed.length) return;
+    if (await ask('Xóa toàn bộ?', 'Học phần đã chọn và lớp đã xếp sẽ bị xóa khỏi thời khóa biểu.', 'Xóa toàn bộ')) {
+      S.sel = []; S.placed = []; S.hues = {}; S.active = null; save(); renderAll();
+    }
+  });
+  $('#btnTheme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
+  const drawer = open => document.body.classList.toggle('drawer-open', open);
+  $('#btnDrawer').addEventListener('click', () => drawer(true));
+  $('#scrim').addEventListener('click', () => drawer(false));
+  bindDnD();
+}
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  $('#btnTheme').innerHTML = ic(t === 'dark' ? 'sun' : 'moon');
+  try { localStorage.setItem(LS_THEME, t); } catch (e) { /* bỏ qua */ }
+}
+
+/* ================= Khởi động ================= */
+function init() {
+  let th = null; try { th = localStorage.getItem(LS_THEME); } catch (e) { /* bỏ qua */ }
+  setTheme(th || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  load(); bind();
+  S.idx = { courses: new Map(), secs: new Map(), byHp: new Map(), list: [] };
+  // Giữ trạng thái đã lưu đến khi dữ liệu được nạp xong (setData sẽ khôi phục)
+  S.pending = { sel: S.sel, placed: S.placed, active: S.active };
+  S.sel = []; S.placed = []; S.active = null;
+  renderAll();
+  autoLoad();
+}
+init();
+})();
