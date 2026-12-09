@@ -127,7 +127,7 @@ function setData(raw) {
   S.sel = S.sel.filter(h => S.idx.courses.has(h));
   S.placed = S.placed.filter(id => S.idx.secs.has(id));
   if (!S.idx.courses.has(S.active)) S.active = S.sel[0] || null;
-  $('#hpInput').disabled = false; $('#hpAdd').disabled = false; $('#btnDataJson').disabled = false;
+  $('#hpInput').disabled = false; $('#hpInput').placeholder = 'Ví dụ: SSH1121Q'; $('#hpAdd').disabled = false; $('#btnDataJson').disabled = false;
   save(); renderAll();
 }
 function setStatus(kind, msg) {
@@ -137,14 +137,13 @@ function setStatus(kind, msg) {
 }
 /** Tự đọc data.json cùng thư mục khi mở trang */
 async function autoLoad() {
-  setStatus('loading', 'Đang tải dữ liệu thời khóa biểu...');
+  S.loading = true; setStatus('loading', 'Đang tải dữ liệu thời khóa biểu...');
   try {
     const res = await fetch('data.json', { cache: 'no-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    setData(await res.json()); setStatus('');
-  } catch (e) {
-    setStatus('error', 'Chưa đọc được data.json (cần mở bằng máy chủ tĩnh). Hãy bấm "Nhập file Excel" để nạp dữ liệu.');
-  }
+    setData(await res.json());
+  } catch (e) { /* chưa có data.json: hiện hướng dẫn nạp Excel */ }
+  finally { S.loading = false; setStatus(''); renderCards(); }
 }
 /** Nhập file .xlsx bằng SheetJS, kiểm tra cột bắt buộc */
 async function importExcel(file) {
@@ -300,6 +299,12 @@ function renderSel() {
   }).join('');
 }
 function renderFilters() { $('#filters').hidden = !S.active; }
+const onboardHtml = () => `<div class="onboard">
+  <div class="ob-ic">${ic('upload', 'lg')}</div>
+  <h3>Bước 1: Nạp dữ liệu thời khóa biểu</h3>
+  <p>Chọn file Excel (.xlsx) có sheet <b>TKB20262</b>. Bạn cũng có thể kéo thả file vào khung này.</p>
+  <button class="btn primary" data-pickxlsx>${ic('upload')}Chọn file Excel</button>
+  <small>Sau khi nạp, bấm "Xuất data.json" và đặt cạnh index.html để lần sau trang tự tải.</small></div>`;
 function passFilter(s) {
   const f = S.f;
   return (!f.kh || s.kh.includes(f.kh)) && (!f.ql || s.ql === f.ql) &&
@@ -325,7 +330,8 @@ function cardHtml(s) {
 }
 function renderCards() {
   const box = $('#cards'), head = $('#cardHead');
-  if (!S.idx) { box.innerHTML = ''; head.hidden = true; return; }
+  document.body.classList.toggle('nodata', !S.raw);
+  if (!S.raw) { head.hidden = true; box.innerHTML = S.loading ? '' : onboardHtml(); return; }
   if (!S.active) {
     head.hidden = true;
     box.innerHTML = `<div class="empty"><h3>Bắt đầu xếp thời khóa biểu</h3><ol>
@@ -585,6 +591,10 @@ function submitHp(code) {
 /* ================= Gắn sự kiện ================= */
 function bind() {
   const inp = $('#hpInput');
+  document.addEventListener('click', e => { if (e.target.closest('[data-pickxlsx]')) $('#fileXlsx').click(); });
+  const cardsBox = $('#cards');
+  cardsBox.addEventListener('dragover', e => { if (!S.raw && e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+  cardsBox.addEventListener('drop', e => { if (S.raw) return; e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) importExcel(f); });
   inp.addEventListener('input', () => { $('#hpErr').hidden = true; updateSuggest(); });
   inp.addEventListener('keydown', e => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -840,6 +850,9 @@ async function runAI() {
 }
 function openAiCfg() { $('#aiKey').value = AI.key; $('#aiModel').value = AI.model; $('#aiDlg').showModal(); }
 function bindAI() {
+  const openAi = v => { $('#aiPanel').hidden = !v; $('#aiFab').setAttribute('aria-expanded', v); if (v) $('#aiWish').focus(); };
+  $('#aiFab').addEventListener('click', () => openAi($('#aiPanel').hidden));
+  $('#aiClose').addEventListener('click', () => openAi(false));
   $('#aiRun').addEventListener('click', runAI);
   $('#aiCfg').addEventListener('click', openAiCfg);
   $('#aiDlg').addEventListener('close', () => {

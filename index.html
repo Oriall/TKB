@@ -65,7 +65,7 @@
       <label for="hpInput" class="lbl">Mã hoặc tên học phần</label>
       <div class="combo">
         <svg class="ic"><use href="#i-search"/></svg>
-        <input id="hpInput" type="text" autocomplete="off" placeholder="Ví dụ: SSH1121Q" role="combobox" aria-expanded="false" aria-controls="hpList" aria-autocomplete="list" disabled>
+        <input id="hpInput" type="text" autocomplete="off" placeholder="Nạp file Excel trước" role="combobox" aria-expanded="false" aria-controls="hpList" aria-autocomplete="list" disabled>
         <button class="btn primary sm" id="hpAdd" disabled aria-label="Thêm học phần"><svg class="ic"><use href="#i-plus"/></svg><span>Thêm</span></button>
         <ul id="hpList" class="suggest" role="listbox" hidden></ul>
       </div>
@@ -75,20 +75,6 @@
     <div class="block">
       <div class="lbl">Học phần đã chọn</div>
       <ul class="chips" id="selList"></ul>
-    </div>
-
-    <div class="block ai">
-      <details id="aiBox" open>
-        <summary class="lbl"><svg class="ic"><use href="#i-sparkle"/></svg> Trợ lý AI (Gemini)</summary>
-        <label class="fld">Mong muốn của bạn
-          <textarea id="aiWish" rows="4" placeholder="Ví dụ: Xếp SSH1111, MI1111, PH1110 cho K70 CT Chuẩn, học buổi sáng, tránh thứ 7, ít ngày đến trường nhất"></textarea>
-        </label>
-        <div class="aibtns">
-          <button class="btn primary sm" id="aiRun"><svg class="ic"><use href="#i-sparkle"/></svg><span>Xếp giúp tôi</span></button>
-          <button class="btn sm" id="aiCfg"><span>Cài đặt API</span></button>
-        </div>
-        <p class="aimsg" id="aiMsg" role="status"></p>
-      </details>
     </div>
 
     <div class="block filters" id="filters" hidden>
@@ -164,6 +150,23 @@
 
 <div class="draghint" id="dragHint" hidden>Thả vào ô gợi ý để đổi lớp. Thả ra ngoài bảng để gỡ lớp.</div>
 
+<button class="aifab" id="aiFab" aria-expanded="false" aria-controls="aiPanel">
+  <svg class="ic"><use href="#i-sparkle"/></svg><span>Trợ lý AI</span>
+</button>
+<section class="aipanel" id="aiPanel" hidden aria-label="Trợ lý AI">
+  <header>
+    <b><svg class="ic"><use href="#i-sparkle"/></svg> Trợ lý AI (Gemini)</b>
+    <button class="btn sm" id="aiCfg">Cài đặt API</button>
+    <button class="btn icon sm" id="aiClose" aria-label="Đóng"><svg class="ic"><use href="#i-x"/></svg></button>
+  </header>
+  <label class="fld">Mong muốn của bạn
+    <textarea id="aiWish" rows="4" placeholder="Ví dụ: Xếp SSH1111, MI1111, PH1110 cho K70 CT Chuẩn, học buổi sáng, tránh thứ 7, ít ngày đến trường nhất"></textarea>
+  </label>
+  <div class="aibtns">
+    <button class="btn primary sm" id="aiRun"><svg class="ic"><use href="#i-sparkle"/></svg><span>Xếp giúp tôi</span></button>
+  </div>
+  <p class="aimsg" id="aiMsg" role="status"></p>
+</section>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>

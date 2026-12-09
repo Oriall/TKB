@@ -256,3 +256,19 @@ body.resizing{user-select:none;cursor:col-resize}
 .draghint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 50;
   padding: 8px 14px; border-radius: 8px; background: #17212b; color: #fff; pointer-events: none; }
 .draghint[hidden] { display: none; }
+.aifab{position:fixed;right:20px;bottom:20px;z-index:35;display:inline-flex;align-items:center;gap:8px;padding:11px 16px;border:0;border-radius:999px;background:var(--accent);color:var(--accent-ink);font-weight:600;cursor:pointer;box-shadow:var(--shadow)}
+.aifab:hover{filter:brightness(1.08)}
+.aipanel{position:fixed;right:20px;bottom:72px;z-index:36;width:min(380px,calc(100vw - 24px));max-height:calc(100vh - 110px);overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.25);padding:12px 14px}
+.aipanel header{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.aipanel header b{flex:1;display:flex;align-items:center;gap:6px;font-size:13.5px}
+
+.onboard{margin:10px 0;padding:24px 16px;border:2px dashed var(--accent);border-radius:var(--r);background:var(--accent-soft);text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px}
+.onboard h3{margin:0;font-size:15px}
+.onboard p{margin:0;color:var(--muted);font-size:13px}
+.onboard small{color:var(--muted);font-size:12px}
+.ob-ic{color:var(--accent)}
+
+/* Chưa có dữ liệu: làm mờ vùng chính, ẩn trợ lý AI */
+.nodata .main{opacity:.4;pointer-events:none}
+.nodata .aifab,.nodata .aipanel{display:none}
+@media print{.aifab,.aipanel{display:none!important}}
