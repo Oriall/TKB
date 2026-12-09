@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Sắp xếp thời khóa biểu kỳ 20262</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230E6B57' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='2'/%3E%3Cpath d='M16 2v4M8 2v4M3 10h18'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -59,6 +59,8 @@
 <div class="layout">
   <div class="scrim" id="scrim"></div>
   <aside class="side" id="side" aria-label="Chọn học phần và lớp">
+    <div class="sidehead"><b>Học phần và lớp</b>
+      <button class="btn icon" id="btnDrawerClose" aria-label="Đóng"><svg class="ic"><use href="#i-x"/></svg></button></div>
     <div class="status" id="status" role="status"></div>
 
     <div class="block">
@@ -150,7 +152,7 @@
 
 <div class="draghint" id="dragHint" hidden>Thả vào ô gợi ý để đổi lớp. Thả ra ngoài bảng để gỡ lớp.</div>
 
-<button class="aifab" id="aiFab" aria-expanded="false" aria-controls="aiPanel">
+<button class="aifab" id="aiFab" aria-label="Trợ lý AI" aria-expanded="false" aria-controls="aiPanel">
   <svg class="ic"><use href="#i-sparkle"/></svg><span>Trợ lý AI</span>
 </button>
 <section class="aipanel" id="aiPanel" hidden aria-label="Trợ lý AI">

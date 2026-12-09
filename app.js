@@ -23,6 +23,7 @@ const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '
 const toInt = v => { const n = parseInt(String(v).trim(), 10); return Number.isFinite(n) ? n : null; };
 const fmtTime = t => /^\d{4}-\d{4}$/.test(t) ? `${t.slice(0, 2)}:${t.slice(2, 4)}-${t.slice(5, 7)}:${t.slice(7)}` : t;
 const roomLabel = r => r === 'x' ? 'Chưa xếp phòng' : r;
+const NARROW = matchMedia('(max-width:980px)'), TOUCH = matchMedia('(pointer:coarse) and (max-width:980px)');
 
 /* ================= State duy nhất ================= */
 const S = {
@@ -36,6 +37,7 @@ const S = {
   f: { kh: '', ql: '', kip: '', day: '', q: '' },
   drag: null, conf: [], tab: 'conf', sugg: [], suggI: -1
 };
+let seenPlaced = new Set(), seenSel = new Set(), cardsKey = '';   // để chỉ animate phần mới
 
 /* ================= Parse tuần ================= */
 const wcache = new Map();
@@ -238,6 +240,7 @@ async function addSection(id) {
   S.placed.push(id);
   if (!S.sel.includes(s.hp)) addCourse(s.hp); else { S.active = s.hp; }
   save(); renderAll();
+  if (NARROW.matches) document.body.classList.remove('drawer-open');   // thêm xong thì đóng ngăn kéo để thấy lịch
   toast(`Đã thêm lớp ${id}${extra}.`);
 }
 /** Gỡ lớp; nếu là BT có LT kèm đang xếp thì hỏi có gỡ cả LT không. */
@@ -292,11 +295,12 @@ function renderAll() {
 function renderSel() {
   $('#selList').innerHTML = S.sel.map(code => {
     const c = S.idx.courses.get(code);
-    return `<li class="chip ${code === S.active ? 'active' : ''}" style="--h:${hueOf(code)}" data-hp="${esc(code)}" tabindex="0" role="button" aria-label="Xem lớp của ${esc(code)}">
+    return `<li class="chip ${code === S.active ? 'active' : ''} ${seenSel.has(code) ? '' : 'new'}" style="--h:${hueOf(code)}" data-hp="${esc(code)}" tabindex="0" role="button" aria-label="Xem lớp của ${esc(code)}">
       <span class="dot"></span><div class="t"><b>${esc(code)}</b><span title="${esc(c.name)}">${esc(c.name)}</span></div>
       <span class="tc">${c.credits} TC</span>
       <button data-rm="${esc(code)}" aria-label="Xóa học phần ${esc(code)}">${ic('x')}</button></li>`;
   }).join('');
+  seenSel = new Set(S.sel);
 }
 function renderFilters() { $('#filters').hidden = !S.active; }
 const onboardHtml = () => `<div class="onboard">
@@ -331,7 +335,11 @@ function cardHtml(s) {
 function renderCards() {
   const box = $('#cards'), head = $('#cardHead');
   document.body.classList.toggle('nodata', !S.raw);
-  if (!S.raw) { head.hidden = true; box.innerHTML = S.loading ? '' : onboardHtml(); return; }
+  if (!S.raw) {
+    head.hidden = true; box.innerHTML = S.loading ? '' : onboardHtml();
+    if (!S.loading && NARROW.matches) document.body.classList.add('drawer-open');   // điện thoại: tự mở ngăn kéo để thấy hướng dẫn
+    return;
+  }
   if (!S.active) {
     head.hidden = true;
     box.innerHTML = `<div class="empty"><h3>Bắt đầu xếp thời khóa biểu</h3><ol>
@@ -342,6 +350,8 @@ function renderCards() {
   const c = S.idx.courses.get(S.active), all = S.idx.byHp.get(S.active) || [], list = all.filter(passFilter);
   head.hidden = false;
   head.innerHTML = `<b>${esc(c.code)} - ${esc(c.name)}</b><span>${c.credits} tín chỉ (${esc(c.load)}). Hiển thị ${list.length} / ${all.length} lớp.</span>`;
+  const key = S.active + '|' + JSON.stringify(S.f);
+  box.classList.toggle('enter', key !== cardsKey); cardsKey = key;   // chỉ animate khi đổi học phần/bộ lọc
   box.innerHTML = list.length ? list.map(cardHtml).join('') : `<div class="empty">Không có lớp nào khớp bộ lọc. Hãy nới lỏng điều kiện lọc.</div>`;
   box.scrollTop = 0;
 }
@@ -371,6 +381,8 @@ function layoutLanes(items) {
 function renderGrid() {
   const w = S.week;
   S.conf = computeConflicts();
+  const fresh = new Set(S.placed.filter(id => !seenPlaced.has(id)));
+  seenPlaced = new Set(S.placed);
   const bad = new Set();
   S.conf.forEach(c => { if (w === 'all' || c.wk.includes(w)) { bad.add(c.a.s.id + ':' + c.a.m.no); bad.add(c.b.s.id + ':' + c.b.m.no); } });
   const perDay = {}; DAYS.forEach(d => perDay[d] = []);
@@ -386,7 +398,7 @@ function renderGrid() {
     h += `<div class="daycol" data-d="${d}">` + ROW_LABEL.map((_, r) => `<div class="cell ${r === 6 || r === 12 ? 'edge' : ''}" data-d="${d}" data-r="${r}"></div>`).join('');
     items.forEach(it => {
       const { s, m } = it, span = m.r1 - m.r0 + 1, isBad = bad.has(s.id + ':' + m.no);
-      h += `<div class="blk ${isBad ? 'bad' : ''}" draggable="true" tabindex="0" role="button" data-sid="${s.id}" data-no="${m.no}"
+      h += `<div class="blk ${isBad ? 'bad' : ''} ${fresh.has(s.id) ? 'pop' : ''}" draggable="true" tabindex="0" role="button" data-sid="${s.id}" data-no="${m.no}"
         aria-label="${esc(s.hp)} lớp ${s.id}, ${dayTime(m)}${isBad ? ', có xung đột' : ''}" style="--h:${hueOf(s.hp)};top:calc(var(--rh) * ${m.r0});height:calc(var(--rh) * ${span} - 2px);left:${it.lane / it.n * 100}%;width:calc(${100 / it.n}% - 2px)">
         <b>${esc(s.hp)}</b><span>Lớp ${s.id}</span>${span > 1 ? `<span>${esc(roomLabel(m.room))}</span><span>${esc(fmtTime(m.time))}</span>` : ''}
         ${w === 'all' && span > 2 ? `<span class="wk">Tuần ${esc(m.weeks)}</span>` : ''}</div>`;
@@ -448,6 +460,7 @@ const clearHl = () => document.querySelectorAll('.cell.hl').forEach(c => c.class
 function bindDnD() {
   const wrap = $('#gridWrap');
   document.addEventListener('dragstart', e => {
+    if (TOUCH.matches) { e.preventDefault(); return; }
     const el = e.target.closest && e.target.closest('.card, .blk'); if (!el) return;
     const id = +el.dataset.sid, grid = el.classList.contains('blk');
     S.drag = { id, from: grid ? 'grid' : 'panel' };
@@ -591,6 +604,7 @@ function submitHp(code) {
 /* ================= Gắn sự kiện ================= */
 function bind() {
   const inp = $('#hpInput');
+  $('#btnDrawerClose')?.addEventListener('click', () => document.body.classList.remove('drawer-open'));
   document.addEventListener('click', e => { if (e.target.closest('[data-pickxlsx]')) $('#fileXlsx').click(); });
   const cardsBox = $('#cards');
   cardsBox.addEventListener('dragover', e => { if (!S.raw && e.dataTransfer.types.includes('Files')) e.preventDefault(); });
@@ -650,7 +664,7 @@ function bind() {
     try {
       const o = JSON.parse(await f.text());
       if (!Array.isArray(o.sel) || !Array.isArray(o.placed)) throw new Error('sai định dạng');
-      if (!S.idx) throw new Error('chưa nạp dữ liệu học phần');
+      if (!S.raw) throw new Error('chưa nạp dữ liệu học phần, hãy nạp file Excel trước');
       S.sel = o.sel.filter(h => S.idx.courses.has(h)); S.placed = o.placed.filter(id => S.idx.secs.has(id));
       S.hues = o.hues || {}; S.week = o.week ?? 'all'; S.active = S.sel[0] || null;
       save(); renderAll(); toast('Đã khôi phục lịch học.');
@@ -886,6 +900,7 @@ function bindSplitter() {
 
 /* ================= Khởi động ================= */
 function init() {
+  document.querySelectorAll('.tools .btn:not([aria-label])').forEach(b => { b.title = b.textContent.trim(); b.setAttribute('aria-label', b.title); });
   let th = null; try { th = localStorage.getItem(LS_THEME); } catch (e) { /* bỏ qua */ }
   setTheme(th || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
   load(); loadAI(); bind(); bindAI(); bindSplitter();
