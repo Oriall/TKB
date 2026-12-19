@@ -12,7 +12,7 @@ const ROW_LABEL = [
   ...['17:30', '18:00', '18:30', '19:00', '19:30', '20:00'].map(t => ['Tối', 0, t])
 ];
 const REQUIRED = ['Mã_lớp', 'Mã_lớp_kèm', 'Mã_HP', 'Tên_HP', 'Khối_lượng', 'Ghi_chú', 'Loại_lớp', 'Buổi_số', 'Thứ',
-  'Thời_gian', 'BĐ', 'KT', 'Kíp', 'Tuần', 'Phòng', 'Cần_TN', 'SL_Max', 'Khóa', 'Mã_QL', 'TeachingType', 'Tuần QS', 'Trường_Viện_Khoa'];
+  'Thời_gian', 'BĐ', 'KT', 'Kíp', 'Tuần', 'Phòng', 'Cần_TN', 'SL_Max', 'Mã_QL', 'TeachingType', 'Trường_Viện_Khoa'];
 const LS_STATE = 'tkb20262.state', LS_THEME = 'tkb20262.theme';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -69,10 +69,19 @@ function fmtWeeks(arr) {
 const inter = (a, b) => [...a].filter(x => b.has(x)).sort((x, y) => x - y);
 
 /* ================= Nạp & chuẩn hóa dữ liệu ================= */
+const QL_MAP = { 'ct chuan': 'CT Chuẩn', elitech: 'Elitech', kscsdt: 'KSCS', kscs: 'KSCS', sie: 'SIE' };
+const kipOfTime = t => { const h = parseInt(String(t).slice(0, 4), 10); return !Number.isFinite(h) ? '' : h < 1200 ? 'sáng' : h < 1730 ? 'chiều' : 'tối'; };
+
 /** Dựng dữ liệu chuẩn hóa từ các dòng Excel: mỗi dòng là một buổi, gom theo Mã_lớp thành lớp. */
 function normalizeRows(header, rows) {
   const ix = {}; header.forEach((h, i) => ix[h] = i);
-  const g = (r, k) => r[ix[k]] == null ? '' : String(r[ix[k]]).trim();
+  // Ô "NULL" hoặc trống đều coi là rỗng; cột không tồn tại trả về ''
+  const g = (r, k) => {
+    if (!(k in ix)) return '';
+    const v = r[ix[k]]; if (v == null) return '';
+    const t = String(v).trim();
+    return t.toUpperCase() === 'NULL' ? '' : t;
+  };
   const courses = new Map(), secs = new Map();
   rows.forEach(r => {
     const id = toInt(g(r, 'Mã_lớp'));
@@ -82,15 +91,27 @@ function normalizeRows(header, rows) {
       const kl = g(r, 'Khối_lượng'), m = kl.match(/^([\d.]+)/);
       courses.set(hp, { code: hp, name: g(r, 'Tên_HP'), load: kl, credits: m ? parseFloat(m[1]) : 0, faculty: g(r, 'Trường_Viện_Khoa') });
     }
-    if (!secs.has(id)) secs.set(id, {
-      id, hp, type: g(r, 'Loại_lớp'), link: toInt(g(r, 'Mã_lớp_kèm')),
-      kh: g(r, 'Khóa').split(',').map(x => x.trim()).filter(Boolean),
-      kip: g(r, 'Kíp').toLowerCase(), note: g(r, 'Ghi_chú'), ql: g(r, 'Mã_QL'), tt: g(r, 'TeachingType'),
-      tn: g(r, 'Cần_TN') === 'TN', qs: g(r, 'Tuần QS'), max: toInt(g(r, 'SL_Max')), meets: []
-    });
-    secs.get(id).meets.push({
-      no: toInt(g(r, 'Buổi_số')), day: toInt(g(r, 'Thứ')), bd: toInt(g(r, 'BĐ')), kt: toInt(g(r, 'KT')),
-      time: g(r, 'Thời_gian'), kip: g(r, 'Kíp').toLowerCase(), weeks: g(r, 'Tuần'), room: g(r, 'Phòng')
+    if (!secs.has(id)) {
+      const note = g(r, 'Ghi_chú');
+      // Khóa: ưu tiên cột "Khóa" nếu có, nếu không thì lấy K68..K71 trong ghi chú
+      const kh = g(r, 'Khóa') ? g(r, 'Khóa').split(',').map(x => x.trim()).filter(Boolean)
+        : [...new Set(note.match(/K\d{2}/g) || [])];
+      const qlRaw = g(r, 'Mã_QL');
+      secs.set(id, {
+        id, hp, type: g(r, 'Loại_lớp'), link: toInt(g(r, 'Mã_lớp_kèm')), kh,
+        kip: '', note, ql: QL_MAP[norm(qlRaw)] || qlRaw, tt: g(r, 'TeachingType'),
+        tn: g(r, 'Cần_TN') === 'TN', qs: g(r, 'Tuần QS'), max: toInt(g(r, 'SL_Max')), meets: []
+      });
+    }
+    // Lớp không có lịch (ĐA, ĐATN, thực tập...) thì không có buổi nào
+    const day = toInt(g(r, 'Thứ'));
+    if (day == null) return;
+    const s = secs.get(id), time = g(r, 'Thời_gian');
+    const kip = g(r, 'Kíp').toLowerCase() || kipOfTime(time);
+    if (!s.kip) s.kip = kip;
+    s.meets.push({
+      no: toInt(g(r, 'Buổi_số')), day, bd: toInt(g(r, 'BĐ')), kt: toInt(g(r, 'KT')),
+      time, kip, weeks: g(r, 'Tuần').replace(/[,-\s]+$/, ''), room: g(r, 'Phòng')
     });
   });
   secs.forEach(s => s.meets.sort((a, b) => (a.no || 0) - (b.no || 0)));
@@ -98,14 +119,17 @@ function normalizeRows(header, rows) {
 }
 /** Số phút trong ngày từ dạng hhmm (ví dụ 1745 -> 1065) */
 const hm = v => Math.floor(v / 100) * 60 + v % 100;
-/** Hàng đầu/cuối trên lưới của một buổi (0-5 sáng, 6-11 chiều, 12-17 tối). Lớp tối dùng giờ thật. */
+/** Giờ bắt đầu (phút trong ngày) của 18 hàng trên lưới: 6 tiết sáng, 6 tiết chiều, 6 mốc tối */
+const ROW_START = [405, 450, 505, 560, 615, 660, 750, 795, 850, 905, 960, 1005, 1050, 1080, 1110, 1140, 1170, 1200];
+/** Hàng đầu/cuối trên lưới của một buổi. BĐ/KT là số tiết (1-6) hoặc giờ thật hhmm (>= 100, hoặc lớp tối). */
 function rowsOf(m) {
-  const cl = x => Math.max(0, Math.min(5, x));
-  if (m.kip === 'tối') {
+  if (m.kip === 'tối' || m.bd >= 100) {
     const a = hm(m.bd), b = hm(m.kt);
-    return [12 + cl(Math.floor((a - 1050) / 30)), 12 + cl(Math.ceil((b - 1050) / 30) - 1)];
+    let r0 = 0, r1 = 0;
+    ROW_START.forEach((s, i) => { if (s <= a) r0 = i; if (s < b) r1 = i; });
+    return [r0, Math.max(r0, r1)];
   }
-  const o = m.kip === 'chiều' ? 6 : 0;
+  const cl = x => Math.max(0, Math.min(5, x)), o = m.kip === 'chiều' ? 6 : 0;
   return [o + cl(m.bd - 1), o + cl(m.kt - 1)];
 }
 /** Đánh chỉ mục theo Mã_HP và Mã_lớp để tra cứu nhanh (chỉ dựng DOM cho học phần đang chọn). */
@@ -153,10 +177,13 @@ async function importExcel(file) {
   try {
     if (typeof XLSX === 'undefined') throw new Error('Không tải được thư viện SheetJS (kiểm tra kết nối mạng).');
     const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-    const ws = wb.Sheets['TKB20262'] || wb.Sheets[wb.SheetNames[0]];
-    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
-    const hi = aoa.findIndex(r => r.some(c => String(c).trim() === 'Mã_lớp'));   // dòng tiêu đề thật (dòng 5)
-    if (hi < 0) throw new Error('Không tìm thấy dòng tiêu đề chứa cột "Mã_lớp".');
+    let aoa = null, hi = -1;
+    for (const name of wb.SheetNames) {      // lấy sheet đầu tiên có dòng tiêu đề chứa "Mã_lớp"
+      const a = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '', raw: false });
+      const i = a.findIndex(r => r.some(c => String(c).trim() === 'Mã_lớp'));
+      if (i >= 0) { aoa = a; hi = i; break; }
+    }
+    if (!aoa) throw new Error('Không tìm thấy dòng tiêu đề chứa cột "Mã_lớp".');
     const header = aoa[hi].map(c => String(c).trim());
     const miss = REQUIRED.filter(c => !header.includes(c));
     if (miss.length) throw new Error('Thiếu cột bắt buộc: ' + miss.join(', '));
@@ -254,9 +281,12 @@ async function removeSection(id) {
 }
 
 /* ================= Xung đột & cảnh báo ================= */
-/** Hai buổi xung đột khi cùng thứ, cùng kíp, tiết (hoặc giờ) giao nhau và tập tuần giao nhau khác rỗng. */
+/** Hai buổi xung đột khi cùng thứ, hàng trên lưới giao nhau và tập tuần giao nhau khác rỗng. */
 function meetConflict(a, b) {
-  if (a.day !== b.day || a.kip !== b.kip || !(a.bd <= b.kt && b.bd <= a.kt)) return null;
+  if (a.day !== b.day) return null;
+  const hit = (a.r0 != null && b.r0 != null) ? (a.r0 <= b.r1 && b.r0 <= a.r1)
+    : (a.kip === b.kip && a.bd <= b.kt && b.bd <= a.kt);
+  if (!hit) return null;
   const w = inter(a.w, b.w);
   return w.length ? w : null;
 }
